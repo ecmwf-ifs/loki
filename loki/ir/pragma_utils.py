@@ -253,13 +253,32 @@ class PragmaAttacher(Visitor):
         the IR node type (or a list of them) to attach pragmas to.
     attach_pragma_post : bool, optional
         look for pragmas after the node, too, and attach as ``pragma_post`` if applicable.
+    keyword : str, optional
+        Limit pragma attachment to pragmas with the given keyword (case-insensitive).
 
     """
 
-    def __init__(self, node_type, attach_pragma_post=True):
+    def __init__(self, node_type, attach_pragma_post=True, keyword=None):
         super().__init__()
         self.node_type = as_tuple(node_type)
         self.attach_pragma_post = attach_pragma_post
+        self.keyword = keyword.lower() if keyword else None
+
+    def _attach(self, node, attribute, pragmas):
+        """Attach matching pragmas and return the rest in their original order."""
+        if self.keyword is None:
+            node._update(**{attribute: as_tuple(pragmas)})
+            return []
+
+        matching, remaining = [], []
+        for pragma in pragmas:
+            if pragma.keyword.lower() == self.keyword:
+                matching.append(pragma)
+            else:
+                remaining.append(pragma)
+        if matching:
+            node._update(**{attribute: as_tuple(matching)})
+        return remaining
 
     def visit_tuple(self, o, **kwargs):
         pragmas = []
@@ -274,7 +293,7 @@ class PragmaAttacher(Visitor):
                 if pragmas:
                     if isinstance(i, self.node_type):
                         # Found a node of given type: attach pragmas
-                        i._update(pragma=as_tuple(pragmas))
+                        updated += self._attach(i, 'pragma', pragmas)
                     elif (
                           self.attach_pragma_post and updated and
                           isinstance(updated[-1], self.node_type) and
@@ -282,7 +301,7 @@ class PragmaAttacher(Visitor):
                     ):
                         # Encountered a different node but have some pragmas: attach to last
                         # node as pragma_post if type matches
-                        updated[-1]._update(pragma_post=as_tuple(pragmas))
+                        updated += self._attach(updated[-1], 'pragma_post', pragmas)
                     else:
                         # Not attaching pragmas anywhere: re-insert into list
                         updated += pragmas
@@ -290,9 +309,8 @@ class PragmaAttacher(Visitor):
                 updated += [i]
         if self.attach_pragma_post and pragmas:
             # Take care of leftover pragmas
-            if updated and isinstance(updated[-1], self.node_type):
-                updated[-1]._update(pragma_post=as_tuple(pragmas))
-                pragmas = []
+            if updated and isinstance(updated[-1], self.node_type) and hasattr(updated[-1], 'pragma_post'):
+                pragmas = self._attach(updated[-1], 'pragma_post', pragmas)
         return as_tuple(updated + pragmas)
 
     visit_list = visit_tuple
@@ -364,7 +382,7 @@ class PragmaDetacher(Visitor):
         return o
 
 
-def attach_pragmas(ir, node_type, attach_pragma_post=True):
+def attach_pragmas(ir, node_type, attach_pragma_post=True, keyword=None):
     """
     Find pragmas and merge them onto the given node type(s).
 
@@ -390,8 +408,10 @@ def attach_pragmas(ir, node_type, attach_pragma_post=True):
         the (list of) :any:`Node` types pragmas should be attached to.
     attach_pragma_post : bool, optional
         process ``pragma_post`` attachments.
+    keyword : str, optional
+        Only attach pragmas with the given keyword (case-insensitive).
     """
-    return PragmaAttacher(node_type, attach_pragma_post=attach_pragma_post).visit(ir)
+    return PragmaAttacher(node_type, attach_pragma_post=attach_pragma_post, keyword=keyword).visit(ir)
 
 
 def detach_pragmas(ir, node_type, detach_pragma_post=True):
@@ -423,10 +443,10 @@ def detach_pragmas(ir, node_type, detach_pragma_post=True):
 
 
 @contextmanager
-def pragmas_attached(module_or_routine, node_type, attach_pragma_post=True):
+def pragmas_attached(ir_or_internal_node, node_type, attach_pragma_post=True, keyword=None):
     """
     Create a context in which pragmas preceding nodes of given type(s) inside
-    the module's or routine's IR are attached to these nodes.
+    the module's, routine's, or internal node's IR are attached to these nodes.
 
     This can be done for all IR nodes that have a ``pragma`` property
     (:any:`VariableDeclaration`, :any:`ProcedureDeclaration`, :any:`Loop`,
@@ -470,29 +490,48 @@ def pragmas_attached(module_or_routine, node_type, attach_pragma_post=True):
 
     Parameters
     ----------
-    module_or_routine : :any:`Module` or :any:`Subroutine`
-        the program unit in which pragmas are to be inlined.
+    ir_or_internal_node : :any:`Module`, :any:`Subroutine` or :any:`InternalNode`
+        the program unit or internal node in which pragmas are to be inlined.
     node_type :
         the (list of) :any:`Node` types, that pragmas should be
         attached to.
     attach_pragma_post : bool, optional
         process ``pragma_post`` attachments.
+    keyword : str, optional
+        Only attach pragmas with the given keyword (case-insensitive).
+        Non-matching pragmas stay standalone. The keyword only filters
+        attachment, not detachment on context exit. Attached pragmas are
+        restored next to their node, so pragmas of mixed keywords may be reordered.
     """
-    if hasattr(module_or_routine, 'spec'):
-        module_or_routine.spec = attach_pragmas(module_or_routine.spec, node_type,
-                                                attach_pragma_post=attach_pragma_post)
-    if hasattr(module_or_routine, 'body'):
-        module_or_routine.body = attach_pragmas(module_or_routine.body, node_type,
-                                                attach_pragma_post=attach_pragma_post)
+    if isinstance(ir_or_internal_node, InternalNode):
+        ir_or_internal_node = attach_pragmas(
+            ir_or_internal_node, node_type, attach_pragma_post=attach_pragma_post, keyword=keyword
+        )
+    else:
+        if hasattr(ir_or_internal_node, 'spec'):
+            ir_or_internal_node.spec = attach_pragmas(
+                ir_or_internal_node.spec, node_type, attach_pragma_post=attach_pragma_post, keyword=keyword
+            )
+        if hasattr(ir_or_internal_node, 'body'):
+            ir_or_internal_node.body = attach_pragmas(
+                ir_or_internal_node.body, node_type, attach_pragma_post=attach_pragma_post, keyword=keyword
+            )
     try:
-        yield module_or_routine
+        yield ir_or_internal_node
     finally:
-        if hasattr(module_or_routine, 'spec'):
-            module_or_routine.spec = detach_pragmas(module_or_routine.spec, node_type,
-                                                    detach_pragma_post=attach_pragma_post)
-        if hasattr(module_or_routine, 'body'):
-            module_or_routine.body = detach_pragmas(module_or_routine.body, node_type,
-                                                    detach_pragma_post=attach_pragma_post)
+        if isinstance(ir_or_internal_node, InternalNode):
+            ir_or_internal_node = detach_pragmas(
+                ir_or_internal_node, node_type, detach_pragma_post=attach_pragma_post
+            )
+        else:
+            if hasattr(ir_or_internal_node, 'spec'):
+                ir_or_internal_node.spec = detach_pragmas(
+                    ir_or_internal_node.spec, node_type, detach_pragma_post=attach_pragma_post
+                )
+            if hasattr(ir_or_internal_node, 'body'):
+                ir_or_internal_node.body = detach_pragmas(
+                    ir_or_internal_node.body, node_type, detach_pragma_post=attach_pragma_post
+                )
 
 
 def get_matching_region_pragmas(pragmas):

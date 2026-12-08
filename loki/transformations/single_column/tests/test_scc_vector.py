@@ -13,8 +13,8 @@ from loki.ir import (
     nodes as ir, FindNodes, pragmas_attached, is_loki_pragma
 )
 from loki.transformations.single_column import (
-    SCCDevectorTransformation, SCCRevectorTransformation, SCCVectorPipeline,
-    SCCVecRevectorTransformation, SCCSeqRevectorTransformation,
+    RemoveLoopTransformer, SCCDevectorTransformation, SCCRevectorTransformation,
+    SCCVectorPipeline, SCCVecRevectorTransformation, SCCSeqRevectorTransformation,
     SCCVVectorPipeline, SCCSVectorPipeline
 )
 
@@ -560,6 +560,54 @@ def test_scc_devector_transformation(frontend, horizontal):
 
 
 @pytest.mark.parametrize('frontend', available_frontends())
+@pytest.mark.parametrize('inplace', [False, True])
+def test_remove_loop_transformer(frontend, horizontal, inplace):
+    """
+    Verify :any:`RemoveLoopTransformer` flattens removed loop bodies in both
+    rebuilding and ``inplace=True`` modes without flattening multi-branch tuples.
+    """
+    fcode = """
+subroutine remove_loops(start, end, nlon, nz, mode, q)
+  integer, intent(in) :: start, end, nlon, nz, mode
+  real, intent(inout) :: q(nlon, nz)
+  integer :: jl, jk
+
+  do jk = 1, nz
+    do jl = start, end
+      q(jl, jk) = q(jl, jk) + 1.
+      q(jl, jk) = q(jl, jk) * 2.
+    end do
+    select case (mode)
+    case (1)
+      do jl = start, end
+        q(jl, jk) = 0.
+      end do
+    case (2)
+      q(1, jk) = 1.
+    end select
+  end do
+end subroutine remove_loops
+"""
+    routine = Subroutine.from_source(fcode, frontend=frontend)
+    outer_loop = FindNodes(ir.Loop).visit(routine.body)[0]
+
+    result = RemoveLoopTransformer(dimension=horizontal, inplace=inplace).visit(routine.body)
+    if inplace:
+        assert FindNodes(ir.Loop).visit(result)[0] is outer_loop
+    routine.body = result
+
+    loops = FindNodes(ir.Loop).visit(routine.body)
+    assert [loop.variable for loop in loops] == ['jk']
+    assert all(isinstance(stmt, ir.Node) for stmt in loops[0].body)
+    assert len(loops[0].body) == 3
+
+    mc, = FindNodes(ir.MultiConditional).visit(loops[0].body)
+    assert len(mc.bodies) == 2
+    assert all(isinstance(stmt, ir.Node) for body in mc.bodies for stmt in body)
+    assert len(FindNodes(ir.Assignment).visit(routine.body)) == 4
+
+
+@pytest.mark.parametrize('frontend', available_frontends())
 @pytest.mark.parametrize('role', ['kernel', 'driver'])
 def test_scc_devector_remove_loop_pragmas(frontend, horizontal, role):
     """The opening and closing SIMD pragmas disappear with their horizontal loop."""
@@ -592,6 +640,46 @@ end subroutine compute_column
     assert is_loki_pragma(pragmas[0], starts_with='loop driver')
     assert [loop.variable for loop in FindNodes(ir.Loop).visit(routine.body)] == ['jk']
     assert len(FindNodes(ir.Assignment).visit(routine.body)) == 1
+
+
+@pytest.mark.parametrize('frontend', available_frontends())
+@pytest.mark.parametrize('role', ['kernel', 'driver'])
+def test_scc_devector_preserve_surviving_loop_pragmas(frontend, horizontal, role):
+    """Surviving inner loops keep their detached OpenMP pragmas after devectorisation."""
+    fcode = """
+subroutine compute_column(start, end, nlon, nz, nblocks, q)
+  integer, intent(in) :: start, end, nlon, nz, nblocks
+  real, intent(inout) :: q(nlon, nz, nblocks)
+  integer :: jl, jk, jb
+
+  !$loki loop driver
+  do jb = 1, nblocks
+    !$omp simd
+    do jk = 1, nz
+      !$omp simd private(jl)
+      do jl = start, end
+        q(jl, jk, jb) = q(jl, jk, jb) + 1.
+      end do
+      !$omp end simd
+    end do
+    !$omp end simd
+  end do
+end subroutine compute_column
+"""
+    routine = Subroutine.from_source(fcode, frontend=frontend)
+
+    SCCDevectorTransformation(horizontal=horizontal).apply(routine, role=role)
+
+    loops = FindNodes(ir.Loop).visit(routine.body)
+    assert [loop.variable for loop in loops] == ['jb', 'jk']
+    assert all(loop.pragma is None and loop.pragma_post is None for loop in loops)
+
+    pragmas = FindNodes(ir.Pragma).visit(routine.body)
+    assert len(pragmas) == 3
+    assert is_loki_pragma(pragmas[0], starts_with='loop driver')
+    assert [p.content.lower() for p in pragmas[1:] if p.keyword.lower() == 'omp'] == [
+        'simd', 'end simd'
+    ]
 
 
 @pytest.mark.parametrize('frontend', available_frontends())

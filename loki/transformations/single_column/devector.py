@@ -33,7 +33,7 @@ class RemoveLoopTransformer(Transformer):
 
     Parameters
     ----------
-    horizontal : :any:`Dimension`
+    dimension : :any:`Dimension`
         The dimension specifying the horizontal vector dimension
     """
     # pylint: disable=unused-argument
@@ -41,6 +41,22 @@ class RemoveLoopTransformer(Transformer):
     def __init__(self, dimension, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.dimension = dimension
+
+    def visit_tuple(self, o, **kwargs):
+        """
+        Visit all elements in a tuple, splicing bodies of removed loops flat so
+        both rebuilding and ``inplace=True`` updates avoid nested tuples.
+        """
+        updated = []
+        for i in o:
+            visited = self.visit(i, **kwargs)
+            if isinstance(i, ir.Loop) and i.variable == self.dimension.index:
+                updated.extend(visited)
+            elif visited is not None and as_tuple(visited):
+                updated.append(visited)
+        return tuple(updated)
+
+    visit_list = visit_tuple
 
     def visit_Loop(self, loop, **kwargs):
         if loop.variable == self.dimension.index:
@@ -232,8 +248,8 @@ class SCCDevectorTransformation(Transformation):
             Subroutine to apply this transformation to.
         """
 
-        # Remove vector loops together with their attached pragmas.
-        with pragmas_attached(routine, ir.Loop):
+        # Remove vector loops together with their OpenMP directives, not Loki markers.
+        with pragmas_attached(routine, ir.Loop, keyword='omp'):
             routine.body = RemoveLoopTransformer(dimension=self.horizontal).visit(routine.body)
 
         # Extract vector-level compute sections from the kernel
@@ -263,12 +279,12 @@ class SCCDevectorTransformation(Transformation):
 
         with pragmas_attached(routine, ir.Loop):
             driver_loops = find_driver_loops(section=routine.body, targets=targets)
-            for loop in driver_loops:
-                body = RemoveLoopTransformer(dimension=self.horizontal).visit(loop.body)
-                loop._update(body=body)
 
         driver_loop_map = {}
         for loop in driver_loops:
+            with pragmas_attached(loop, ir.Loop, keyword='omp'):
+                body = RemoveLoopTransformer(dimension=self.horizontal, inplace=True).visit(loop.body)
+                loop._update(body=body)
             sections = self.extract_vector_sections(loop.body, self.horizontal)
             if self.trim_vector_sections:
                 sections = self.get_trimmed_sections(loop, self.horizontal, sections)
