@@ -232,8 +232,9 @@ class SCCDevectorTransformation(Transformation):
             Subroutine to apply this transformation to.
         """
 
-        # Remove all vector loops over the specified dimension
-        routine.body = RemoveLoopTransformer(dimension=self.horizontal).visit(routine.body)
+        # Remove vector loops together with their attached pragmas.
+        with pragmas_attached(routine, ir.Loop):
+            routine.body = RemoveLoopTransformer(dimension=self.horizontal).visit(routine.body)
 
         # Extract vector-level compute sections from the kernel
         sections = self.extract_vector_sections(routine.body.body, self.horizontal)
@@ -260,18 +261,17 @@ class SCCDevectorTransformation(Transformation):
             the transformation call tree.
         """
 
-        with pragmas_attached(routine, ir.Loop, attach_pragma_post=True):
+        with pragmas_attached(routine, ir.Loop):
             driver_loops = find_driver_loops(section=routine.body, targets=targets)
+            for loop in driver_loops:
+                body = RemoveLoopTransformer(dimension=self.horizontal).visit(loop.body)
+                loop._update(body=body)
 
-        # remove vector loops
         driver_loop_map = {}
         for loop in driver_loops:
-            new_driver_loop = RemoveLoopTransformer(dimension=self.horizontal).visit(loop.body)
-            new_driver_loop = loop.clone(body=new_driver_loop)
-            sections = self.extract_vector_sections(new_driver_loop.body, self.horizontal)
+            sections = self.extract_vector_sections(loop.body, self.horizontal)
             if self.trim_vector_sections:
-                sections = self.get_trimmed_sections(new_driver_loop, self.horizontal, sections)
+                sections = self.get_trimmed_sections(loop, self.horizontal, sections)
             section_mapper = {s: ir.Section(body=s, label='vector_section') for s in sections}
-            new_driver_loop = NestedTransformer(section_mapper).visit(new_driver_loop)
-            driver_loop_map[loop] = new_driver_loop
+            driver_loop_map[loop] = NestedTransformer(section_mapper).visit(loop)
         routine.body = Transformer(driver_loop_map).visit(routine.body)

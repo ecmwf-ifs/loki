@@ -560,6 +560,41 @@ def test_scc_devector_transformation(frontend, horizontal):
 
 
 @pytest.mark.parametrize('frontend', available_frontends())
+@pytest.mark.parametrize('role', ['kernel', 'driver'])
+def test_scc_devector_remove_loop_pragmas(frontend, horizontal, role):
+    """The opening and closing SIMD pragmas disappear with their horizontal loop."""
+    fcode = """
+subroutine compute_column(start, end, nlon, nz, q)
+  integer, intent(in) :: start, end, nlon, nz
+  real, intent(inout) :: q(nlon, nz)
+  integer :: jl, jk
+
+  !$loki loop driver
+  do jk = 1, nz
+    !$omp simd private(jl)
+    do jl = start, end
+      q(jl, jk) = q(jl, jk) + 1.
+    end do
+    !$omp end simd
+  end do
+end subroutine compute_column
+"""
+    routine = Subroutine.from_source(fcode, frontend=frontend)
+    pragmas = FindNodes(ir.Pragma).visit(routine.body)
+    assert [p.content.lower() for p in pragmas if p.keyword.lower() == 'omp'] == [
+        'simd private(jl)', 'end simd'
+    ]
+
+    SCCDevectorTransformation(horizontal=horizontal).apply(routine, role=role)
+
+    pragmas = FindNodes(ir.Pragma).visit(routine.body)
+    assert len(pragmas) == 1
+    assert is_loki_pragma(pragmas[0], starts_with='loop driver')
+    assert [loop.variable for loop in FindNodes(ir.Loop).visit(routine.body)] == ['jk']
+    assert len(FindNodes(ir.Assignment).visit(routine.body)) == 1
+
+
+@pytest.mark.parametrize('frontend', available_frontends())
 @pytest.mark.parametrize('revector_trafo', [SCCSeqRevectorTransformation, SCCVecRevectorTransformation])
 def test_scc_vector_inlined_call(frontend, horizontal, revector_trafo):
     """
