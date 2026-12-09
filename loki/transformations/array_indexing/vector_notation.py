@@ -408,6 +408,24 @@ class ResolveVectorNotationTransformer(Transformer):
                         and rhs.parent is not None):
                     self._scalar_assignment_map[str(rhs).lower().replace(' ', '')] = lhs
 
+    def visit_tuple(self, o, **kwargs):
+        """Splice lowered assignments into the enclosing statement list.
+
+        In-place updates bypass the node constructors that normally flatten
+        statement lists. Keep existing groups, such as separate CASE bodies,
+        but splice the new statements returned by :meth:`visit_Assignment`.
+        """
+        updated = []
+        for node in o:
+            visited = self.visit(node, **kwargs)
+            if isinstance(node, ir.Assignment) and isinstance(visited, tuple):
+                updated.extend(visited)
+            elif visited is not None and as_tuple(visited):
+                updated.append(visited)
+        return tuple(updated)
+
+    visit_list = visit_tuple
+
     @staticmethod
     def _find_range_positions(dims):
         """Return list of positions in ``dims`` that are :any:`RangeIndex`."""

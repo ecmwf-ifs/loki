@@ -13,7 +13,7 @@ from loki.ir import (
     nodes as ir, FindNodes, pragmas_attached, is_loki_pragma
 )
 from loki.transformations.single_column import (
-    RemoveLoopTransformer, SCCDevectorTransformation, SCCRevectorTransformation,
+    RemoveLoopTransformer, SCCBaseTransformation, SCCDevectorTransformation, SCCRevectorTransformation,
     SCCVectorPipeline, SCCVecRevectorTransformation, SCCSeqRevectorTransformation,
     SCCVVectorPipeline, SCCSVectorPipeline
 )
@@ -605,6 +605,41 @@ end subroutine remove_loops
     assert len(mc.bodies) == 2
     assert all(isinstance(stmt, ir.Node) for body in mc.bodies for stmt in body)
     assert len(FindNodes(ir.Assignment).visit(routine.body)) == 4
+
+
+@pytest.mark.parametrize('frontend', available_frontends())
+def test_scc_devector_driver_with_array_sections(frontend, horizontal):
+    """Trim a driver section after lowering array notation inside a vector loop."""
+    routine = Subroutine.from_source('''
+subroutine driver(nlon, nlev, start, end, a)
+  integer, intent(in) :: nlon, nlev, start, end
+  real, intent(inout) :: a(nlon, nlev)
+  integer :: b, jl
+
+  !$loki driver-loop
+  do b=1,2
+    if (nlev > 0) then
+      do jl=start,end
+        a(jl,1:nlev) = a(jl,1:nlev) + 1.
+      end do
+      call keep(a)
+    end if
+  end do
+end subroutine driver
+    ''', frontend=frontend)
+
+    SCCBaseTransformation(horizontal).transform_subroutine(routine, role='driver')
+    vector_loop = next(loop for loop in FindNodes(ir.Loop).visit(routine.body) if loop.variable == 'jl')
+    (lowered_loop,) = vector_loop.body
+    assert isinstance(lowered_loop, ir.Loop)
+
+    SCCDevectorTransformation(horizontal, trim_vector_sections=True).transform_subroutine(routine, role='driver')
+    (blocking_loop, inner_loop) = FindNodes(ir.Loop).visit(routine.body)
+    assert blocking_loop.variable == 'b'
+    assert inner_loop.variable == lowered_loop.variable
+    assert inner_loop.bounds == lowered_loop.bounds
+    (section,) = [node for node in FindNodes(ir.Section).visit(routine.body) if node.label == 'vector_section']
+    assert section.body == (inner_loop,)
 
 
 @pytest.mark.parametrize('frontend', available_frontends())

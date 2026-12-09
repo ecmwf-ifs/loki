@@ -1525,6 +1525,41 @@ end subroutine test_no_implicit_rhs_pos
 
 
 @pytest.mark.parametrize('frontend', available_frontends())
+@pytest.mark.parametrize('insert_comments', [False, True])
+def test_resolve_vector_notation_case_bodies(frontend, insert_comments):
+    """Splice new statements into each CASE body without merging the branches."""
+    routine = Subroutine.from_source('''
+subroutine fill(n, choice, a)
+  integer, intent(in) :: n, choice
+  integer, intent(out) :: a(n)
+  select case (choice)
+  case (1)
+    a(1:n) = 1
+  case (2)
+    a(1:n) = 2
+  case default
+    a(1:n) = 3
+  end select
+end subroutine fill
+    ''', frontend=frontend)
+
+    resolve_vector_notation(routine, insert_comments=insert_comments)
+
+    (select,) = FindNodes(ir.MultiConditional).visit(routine.body)
+    first, second = select.bodies
+    for body, value in zip((first, second, select.else_body), (1, 2, 3)):
+        if insert_comments:
+            comment, loop = body
+            assert isinstance(comment, ir.Comment)
+            assert 'loki resolved vector notation' in comment.text
+        else:
+            (loop,) = body
+        assert isinstance(loop, ir.Loop)
+        (assign,) = loop.body
+        assert assign.rhs == value
+
+
+@pytest.mark.parametrize('frontend', available_frontends())
 def test_resolve_vector_notation_inline_conditional(frontend):
     """
     When an inline conditional (single-line ``IF``) contains a vector
