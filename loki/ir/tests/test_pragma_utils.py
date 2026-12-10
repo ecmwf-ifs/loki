@@ -411,6 +411,75 @@ end subroutine test_tools_pragmas_attached_post
 
 
 @pytest.mark.parametrize('frontend', available_frontends())
+def test_tools_pragmas_attached_keyword(frontend):
+    """Attach only pragmas with the requested keyword, case-insensitively."""
+    fcode = """
+subroutine test_tools_pragmas_attached_keyword(n)
+  integer, intent(in) :: n
+  integer :: i
+!$loki keep before
+!$omp simd
+  do i = 1, n
+  end do
+!$omp end simd
+!$loki keep after
+end subroutine test_tools_pragmas_attached_keyword
+"""
+    routine = Subroutine.from_source(fcode, frontend=frontend)
+    loop, = FindNodes(Loop).visit(routine.body)
+    original = FindNodes(Pragma).visit(routine.body)
+
+    with pragmas_attached(routine, Loop, keyword='OMP'):
+        assert loop.pragma == (original[1],)
+        assert loop.pragma_post == (original[2],)
+        assert FindNodes(Pragma).visit(routine.body) == [original[0], original[3]]
+
+    assert loop.pragma is None and loop.pragma_post is None
+    assert FindNodes(Pragma).visit(routine.body) == original
+
+
+@pytest.mark.parametrize('frontend', available_frontends())
+def test_tools_pragmas_attached_internal_node(frontend):
+    """Verify ``pragmas_attached`` works on an :any:`InternalNode`."""
+    fcode = """
+subroutine test_tools_pragmas_attached_internal_node(n, m, a)
+  integer, intent(in) :: n, m
+  real, intent(inout) :: a(n, m)
+  integer :: i, j
+
+!$omp parallel do
+  do j = 1, m
+!$loki keep before
+!$omp simd
+    do i = 1, n
+      a(i, j) = a(i, j) + 1.0
+    end do
+!$omp end simd
+!$loki keep after
+    a(1, j) = 0.0
+  end do
+!$omp end parallel do
+end subroutine test_tools_pragmas_attached_internal_node
+"""
+    routine = Subroutine.from_source(fcode, frontend=frontend)
+    outer_loop, inner_loop = FindNodes(Loop).visit(routine.body)
+    original = FindNodes(Pragma).visit(routine.body)
+
+    with pragmas_attached(outer_loop, Loop, keyword='omp'):
+        # Pragmas outside outer_loop remain standalone; outer_loop itself is not annotated
+        assert outer_loop.pragma is None and outer_loop.pragma_post is None
+        assert inner_loop.pragma == (original[2],)
+        assert inner_loop.pragma_post == (original[3],)
+        assert FindNodes(Pragma).visit(routine.body) == [
+            original[0], original[1], original[4], original[5]
+        ]
+
+    assert outer_loop.pragma is None and outer_loop.pragma_post is None
+    assert inner_loop.pragma is None and inner_loop.pragma_post is None
+    assert FindNodes(Pragma).visit(routine.body) == original
+
+
+@pytest.mark.parametrize('frontend', available_frontends())
 def test_tools_pragmas_attached_module(frontend, tmp_path):
     """
     Verify pragmas_attached works for Module objects.
