@@ -97,6 +97,40 @@ end subroutine routine_simple
     assert conds[0].source.status == SourceStatus.VALID
 
 
+@pytest.mark.parametrize('frontend', available_frontends(
+    skip={OMNI: 'OMNI does not provide source information for Section nodes'}
+))
+@pytest.mark.parametrize('invalidate_source', (True, False))
+def test_nested_transformer_source_invalidation_inject(frontend, invalidate_source):
+    """
+    Test that injecting nodes into the body of a node via a one-to-many
+    mapping in :any:`NestedTransformer` invalidates the source of that node.
+    """
+    fcode = """
+subroutine routine_inject (n, a)
+  integer, intent(in) :: n
+  real, intent(inout) :: a(n)
+
+  a(1) = 1.0
+end subroutine routine_inject
+"""
+    routine = Subroutine.from_source(fcode, frontend=frontend)
+    assign, = FindNodes(ir.Assignment).visit(routine.body)
+    new_assign = assign.clone(rhs=sym.FloatLiteral(0.))
+    section = routine.body
+    assert section.source.status == SourceStatus.VALID
+
+    transformer = NestedTransformer({section: (new_assign,)}, invalidate_source=invalidate_source)
+    body = transformer.visit(section)
+
+    # The original source must remain untouched
+    assert section.source.status == SourceStatus.VALID
+
+    assert len(FindNodes(ir.Assignment).visit(body)) == 2
+    expected = SourceStatus.INVALID_CHILDREN if invalidate_source else SourceStatus.VALID
+    assert body.source.status == expected
+
+
 @pytest.mark.parametrize('frontend', available_frontends())
 def test_transformer_source_invalidation_prepend(frontend):
     """
