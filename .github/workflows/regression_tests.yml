@@ -26,7 +26,7 @@ jobs:
         name:
           - linux gnu-13
 
-        python-version: ['3.9', '3.10', '3.11', '3.12', '3.13']
+        python-version: ['3.10', '3.11', '3.12', '3.13']
 
         include:
           - name: linux gnu-13
@@ -65,7 +65,7 @@ jobs:
           ref: develop
 
       - name: Set up Fortran compiler ${{ matrix.toolchain.compiler }} ${{ matrix.toolchain.version }}
-        uses: fortran-lang/setup-fortran@be037f0a45b1160f139d4ccd0b96f9e9bfd6a682  # v1
+        uses: fortran-lang/setup-fortran@6d5d73fa7781f06ae51970bd858b0135738dd7ce  # v2.0.0-beta.17
         with:
           compiler: ${{ matrix.toolchain.compiler }}
           version: ${{ matrix.toolchain.version }}
