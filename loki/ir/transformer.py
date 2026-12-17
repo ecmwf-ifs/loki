@@ -283,9 +283,11 @@ class NestedTransformer(Transformer):
             if not o.children:
                 raise ValueError
             extended = [tuple(handle) + rebuilt[0]] + rebuilt[1:]
-            if self.invalidate_source:
-                return self._rebuild_without_source(o, extended)
-            return o._rebuild(*extended, **o.args_frozen)
+            args = {}
+            if self.invalidate_source and is_source_valid(o.source):
+                # Injecting nodes changes the children, but not the node itself
+                args['source'] = o.source.clone().invalidate(children=True)
+            return self._rebuild(o, extended, **args)
         return self._rebuild(handle, rebuilt)
 
     def visit_ScopedNode(self, o, **kwargs):

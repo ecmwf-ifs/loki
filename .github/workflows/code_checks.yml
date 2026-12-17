@@ -39,8 +39,29 @@ jobs:
         python -m pip install --upgrade pip
         pip install .[tests,examples]
         pip list
-    - name: Add pylint annotator
-      uses: pr-annotators/pylint-pr-annotator@9c31057f2f495d9aee9b96e10299cc6b0a010cc2  # v0.0.1
+    - name: Register pylint problem matcher
+      # Annotate pylint findings on the PR without a third-party action
+      run: |
+        cat > "$RUNNER_TEMP/pylint-matcher.json" <<'EOF'
+        {
+          "problemMatcher": [
+            {
+              "owner": "pylint",
+              "pattern": [
+                {
+                  "regexp": "^([^:\\s][^:]*):(\\d+):(\\d+): ([A-Z]\\d+): (.*)$",
+                  "file": 1,
+                  "line": 2,
+                  "column": 3,
+                  "code": 4,
+                  "message": 5
+                }
+              ]
+            }
+          ]
+        }
+        EOF
+        echo "::add-matcher::$RUNNER_TEMP/pylint-matcher.json"
     - name: Analysing the code with pylint
       run: |
         pylint --rcfile=.pylintrc loki
