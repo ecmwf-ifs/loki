@@ -27,6 +27,7 @@ path = [
   "CODE_OF_CONDUCT.md",
   "CONTRIBUTING.md",
   "INSTALL.md",
+  "MAINTAINERS.yml",
   "README.md",
   "VERSION",
   "codecov.yml",
