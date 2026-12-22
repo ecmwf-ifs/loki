@@ -6,11 +6,17 @@ Loki,OpenACC,OMP-GPU
 ``structured-data inout(...) in(...) out(...) create(...) present(...)``,``data copy(...) copyin(...) copyout(...) create(...) present(...)``,``target data map(tofrom: ...) map(to: ...) map(from: ...) map(to: ...)``
 ``end structured-data inout(...) in(...) out(...)``,``end data``,``end target data``
 ``loop gang private(...) vlength(...)``,``parallel loop gang private(...) vector_length(...)``,``target teams distribute thread_limit(...) ???``
-``loop gang vector collapse(2) vlength(...) async(...)``,``parallel loop gang vector collapse(2) vector_length(...) async(...)``,``target teams distribute parallel do collapse(2) thread_limit(...)``
+``loop gang vector [collapse(N)] [private(...)] [vlength(...)] [in(...)] [present(...)] [async(...)]``,``parallel loop gang vector [collapse(N)] [private(...)] [vector_length(...)] [copyin(...)] [present(...)] [async(...)]``,``target teams distribute parallel do [collapse(N)] [private(...)] [thread_limit(...)] [map(to: ...)]``
 ``end loop gang vector``,``end parallel loop``,``end target teams distribute parallel do``
 ``end loop gang``,``end parallel loop``,``end target teams distribute``
+``loop parallel [collapse(N)] [private(...)] [vlength(...)] [in(...)] [present(...)] [async(...)]``,``parallel loop [collapse(N)] [private(...)] [vector_length(...)] [copyin(...)] [present(...)] [async(...)]``,``target teams distribute parallel do [collapse(N)] [private(...)] [thread_limit(...)] [map(to: ...)]``
+``end loop parallel``,``end parallel loop``,``end target teams distribute parallel do``
 ``loop vector private(...) reduction(...)``,``loop vector private(...) reduction(...)``,``parallel do``
 ``end loop vector``,,``end parallel do``
+``host-data use-device(...)``,``host_data use_device(...)``,``target data use_device_addr(...)``
+``end host-data``,``end host_data``,``end target data``
+``serial [inout(...)] [in(...)] [out(...)] [create(...)] [present(...)]``,``serial [copy(...)] [copyin(...)] [copyout(...)] [create(...)] [present(...)]``,``target [map(tofrom: ...)] [map(to: ...)] [map(from: ...)] [map(alloc: ...)]``
+``end serial``,``end serial``,``end target``
 ``loop seq``,``loop seq``,
 ``end loop seq``,,
 ``routine vector``,``routine vector``,
