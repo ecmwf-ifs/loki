@@ -14,6 +14,51 @@ from loki.ir import (
 __all__ = ['PragmaModelTransformation']
 
 
+def _join_param(val):
+    if isinstance(val, list):
+        return ', '.join(v.strip() for v in val if v)
+    return val
+
+
+def _format_acc_data_clauses(parameters):
+    content = ''
+    if params_in := _join_param(parameters.get('in')):
+        content += f' copyin({params_in})'
+    if params_inout := _join_param(parameters.get('inout')):
+        content += f' copy({params_inout})'
+    if params_out := _join_param(parameters.get('out')):
+        content += f' copyout({params_out})'
+    if params_create := _join_param(parameters.get('create')):
+        content += f' create({params_create})'
+    if params_default := _join_param(parameters.get('default')):
+        content += f' default({params_default})'
+    if params_present := _join_param(parameters.get('present')):
+        content += f' present({params_present})'
+    if params_asynchronous := _join_param(parameters.get('async')):
+        content += f' async({params_asynchronous})'
+    return content
+
+
+def _format_omp_data_clauses(parameters):
+    content = ''
+    params_in = _join_param(parameters.get('in'))
+    params_present = _join_param(parameters.get('present'))
+    # both 'in'/'copyin' and 'present' map to 'map(to: ...)'
+    if params_in and params_present:
+        content += f' map(to: {params_in}, {params_present})'
+    elif params_in:
+        content += f' map(to: {params_in})'
+    elif params_present:
+        content += f' map(to: {params_present})'
+    if params_inout := _join_param(parameters.get('inout')):
+        content += f' map(tofrom: {params_inout})'
+    if params_out := _join_param(parameters.get('out')):
+        content += f' map(from: {params_out})'
+    if params_create := _join_param(parameters.get('create')):
+        content += f' map(alloc: {params_create})'
+    return content
+
+
 class GenericPragmaMapper:
     """
     A generic pragma mapper class.
@@ -120,27 +165,28 @@ class OpenACCPragmaMapper(GenericPragmaMapper):
         return self.default_retval()
 
     def pmap_structured_data(self, pragma, parameters, **kwargs):
-        content = ''
-        if params_in := parameters.get('in'):
-            content += f' copyin({params_in})'
-        if params_inout := parameters.get('inout'):
-            content += f' copy({params_inout})'
-        if params_out := parameters.get('out'):
-            content += f' copyout({params_out})'
-        if params_create := parameters.get('create'):
-            content += f' create({params_create})'
-        if params_default := parameters.get('default'):
-            content += f' default({params_default})'
-        if params_default := parameters.get('present'):
-            content += f' present({params_default})'
-        if params_asynchronous := parameters.get('async'):
-            content += f' async({params_asynchronous})'
+        content = _format_acc_data_clauses(parameters)
         if content:
             return Pragma(keyword='acc', content=f'data{content}')
         return self.default_retval()
 
     def pmap_end_structured_data(self, pragma, parameters, **kwargs):
         return Pragma(keyword='acc', content='end data')
+
+    def pmap_host_data(self, pragma, parameters, **kwargs):
+        if param_use_device := _join_param(parameters.get('use-device') or parameters.get('use_device')):
+            return Pragma(keyword='acc', content=f'host_data use_device({param_use_device})')
+        return self.default_retval()
+
+    def pmap_end_host_data(self, pragma, parameters, **kwargs):
+        return Pragma(keyword='acc', content='end host_data')
+
+    def pmap_serial(self, pragma, parameters, **kwargs):
+        content = _format_acc_data_clauses(parameters)
+        return Pragma(keyword='acc', content=f'serial{content}')
+
+    def pmap_end_serial(self, pragma, parameters, **kwargs):
+        return Pragma(keyword='acc', content='end serial')
 
     def pmap_routine(self, pragma, parameters, **kwargs):
         if 'seq' in parameters:
@@ -152,33 +198,34 @@ class OpenACCPragmaMapper(GenericPragmaMapper):
     def pmap_loop(self, pragma, parameters, **kwargs):
         if 'seq' in parameters:
             return Pragma(keyword='acc', content='loop seq')
-        if 'vector' in parameters and 'gang' not in parameters:
-            private_param = parameters.get('private')
-            private = f' private({private_param})' if private_param else ''
-            fprivate_param = parameters.get('firstprivate')
-            fprivate = f' firstprivate({fprivate_param})' if fprivate_param else ''
-            reduction_param = parameters.get('reduction')
-            reduction = f' reduction({reduction_param})' if reduction_param else ''
-            content = f'loop vector{private}{fprivate}{reduction}'
+        collapse_param = parameters.get('collapse')
+        collapse = f' collapse({collapse_param})' if collapse_param else ''
+        private_param = _join_param(parameters.get('private'))
+        private = f' private({private_param})' if private_param else ''
+        fprivate_param = _join_param(parameters.get('firstprivate'))
+        fprivate = f' firstprivate({fprivate_param})' if fprivate_param else ''
+        reduction_param = _join_param(parameters.get('reduction'))
+        reduction = f' reduction({reduction_param})' if reduction_param else ''
+        vlength_param = parameters.get('vlength')
+        vlength = f' vector_length({vlength_param})' if vlength_param else ''
+        data_clauses = _format_acc_data_clauses(parameters)
+
+        if 'gang' in parameters and 'vector' in parameters:
+            content = f'parallel loop gang vector{collapse}{private}{fprivate}{reduction}{vlength}{data_clauses}'
+            return Pragma(keyword='acc', content=content)
+        if 'parallel' in parameters:
+            content = f'parallel loop{collapse}{private}{fprivate}{reduction}{vlength}{data_clauses}'
+            return Pragma(keyword='acc', content=content)
+        if 'vector' in parameters:
+            content = f'loop vector{collapse}{private}{fprivate}{reduction}'
             return Pragma(keyword='acc', content=content)
         if 'gang' in parameters:
-            private_param = parameters.get('private')
-            private = f' private({private_param})' if private_param else ''
-            fprivate_param = parameters.get('firstprivate')
-            fprivate = f' firstprivate({fprivate_param})' if fprivate_param else ''
-            vlength_param = parameters.get('vlength')
-            vlength = f' vector_length({vlength_param})' if vlength_param else ''
-            asynchronous_param = parameters.get('async')
-            asynchronous = f' async({asynchronous_param})' if asynchronous_param else ''
-            vector = ' vector' if 'vector' in parameters else ''
-            collapse_param = parameters.get('collapse')
-            collapse = f' collapse({collapse_param})' if collapse_param else ''
-            content = f'parallel loop gang{vector}{collapse}{private}{fprivate}{vlength}{asynchronous}'
+            content = f'parallel loop gang{collapse}{private}{fprivate}{reduction}{vlength}{data_clauses}'
             return Pragma(keyword='acc', content=content)
         return self.default_retval()
 
     def pmap_end_loop(self, pragma, parameters, **kwargs):
-        if 'gang' in parameters:
+        if 'gang' in parameters or 'parallel' in parameters:
             return Pragma(keyword='acc', content='end parallel loop')
         return self.default_retval()
 
@@ -257,23 +304,7 @@ class OpenMPOffloadPragmaMapper(GenericPragmaMapper):
         return self.default_retval()
 
     def pmap_structured_data(self, pragma, parameters, **kwargs):
-        content = ''
-        params_in = parameters.get('in', None)
-        params_present = parameters.get('present', None)
-        # both 'in'/'copyin' and 'present' map to 'map(to: ...)'
-        if params_in is not None and params_present is not None:
-            content += f' map(to: {params_in}, {params_present})'
-        else:
-            if params_in is not None:
-                content += f' map(to: {params_in})'
-            if params_present is not None:
-                content += f' map(to: {params_present})'
-        if params_inout := parameters.get('inout'):
-            content += f' map(tofrom: {params_inout})'
-        if params_out := parameters.get('out'):
-            content += f' map(from: {params_out})'
-        if params_create := parameters.get('create'):
-            content += f' map(alloc: {params_create})'
+        content = _format_omp_data_clauses(parameters)
         if content:
             return Pragma(keyword='omp', content=f'target data{content}')
         return self.default_retval()
@@ -281,18 +312,41 @@ class OpenMPOffloadPragmaMapper(GenericPragmaMapper):
     def pmap_end_structured_data(self, pragma, parameters, **kwargs):
         return Pragma(keyword='omp', content='end target data')
 
+    def pmap_host_data(self, pragma, parameters, **kwargs):
+        if param_use_device := _join_param(parameters.get('use-device') or parameters.get('use_device')):
+            return Pragma(keyword='omp', content=f'target data use_device_addr({param_use_device})')
+        return self.default_retval()
+
+    def pmap_end_host_data(self, pragma, parameters, **kwargs):
+        return Pragma(keyword='omp', content='end target data')
+
+    def pmap_serial(self, pragma, parameters, **kwargs):
+        content = _format_omp_data_clauses(parameters)
+        return Pragma(keyword='omp', content=f'target{content}')
+
+    def pmap_end_serial(self, pragma, parameters, **kwargs):
+        return Pragma(keyword='omp', content='end target')
+
     def pmap_routine(self, pragma, parameters, **kwargs):
         if 'seq' in parameters:
             return Pragma(keyword='omp', content='declare target')
         return self.default_retval()
 
     def pmap_loop(self, pragma, parameters, **kwargs):
-        if 'gang' in parameters and 'vector' in parameters:
+        if ('gang' in parameters and 'vector' in parameters) or 'parallel' in parameters:
             collapse_param = parameters.get('collapse')
             collapse = f' collapse({collapse_param})' if collapse_param else ''
+            private_param = _join_param(parameters.get('private'))
+            private = f' private({private_param})' if private_param else ''
+            fprivate_param = _join_param(parameters.get('firstprivate'))
+            fprivate = f' firstprivate({fprivate_param})' if fprivate_param else ''
+            reduction_param = _join_param(parameters.get('reduction'))
+            reduction = f' reduction({reduction_param})' if reduction_param else ''
             vlength_param = parameters.get('vlength')
             vlength = f' thread_limit({vlength_param})' if vlength_param and self.emit_thread_limit else ''
-            return Pragma(keyword='omp', content=f'target teams distribute parallel do{collapse}{vlength}')
+            data_clauses = _format_omp_data_clauses(parameters)
+            content = f'target teams distribute parallel do{collapse}{private}{fprivate}{reduction}{vlength}{data_clauses}'
+            return Pragma(keyword='omp', content=content)
         if 'vector' in parameters:
             # TODO: private and reduction clause?
             content = 'parallel do'
@@ -306,7 +360,7 @@ class OpenMPOffloadPragmaMapper(GenericPragmaMapper):
         return self.default_retval()
 
     def pmap_end_loop(self, pragma, parameters, **kwargs):
-        if 'gang' in parameters and 'vector' in parameters:
+        if ('gang' in parameters and 'vector' in parameters) or 'parallel' in parameters:
             return Pragma(keyword='omp', content='end target teams distribute parallel do')
         if 'vector' in parameters:
             return Pragma(keyword='omp', content='end parallel do')
@@ -411,3 +465,5 @@ class PragmaModelTransformation(Transformation):
 
         routine.spec = Transformer(pragma_map).visit(routine.spec)
         routine.body = Transformer(pragma_map).visit(routine.body)
+        for member in routine.members:
+            self.transform_subroutine(member, **kwargs)

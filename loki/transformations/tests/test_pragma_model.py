@@ -66,7 +66,19 @@ subroutine some_func(ret)
   !$loki end structured-data
   !$loki structured-data in(tmp1) present(tmp3, tmp4)
   !$loki end structured-data
+  !$loki loop gang vector collapse(3) private(tmp1, tmp2) present(tmp3) in(tmp4)
+  !$loki end loop gang vector
+  !$loki loop parallel collapse(2) private(tmp1) present(tmp3)
+  !$loki end loop parallel
+  !$loki host-data use-device(tmp1)
+  !$loki end host-data
+  !$loki serial present(tmp1)
+  !$loki end serial
 
+contains
+  subroutine member_func()
+    !$loki routine seq
+  end subroutine member_func
 end subroutine some_func
     """.strip()
 
@@ -113,7 +125,16 @@ end subroutine some_func
                 ('acc', 'data present(tmp3, tmp4)'),
                 ('acc', 'end data'),
                 ('acc', ('data', 'copyin(tmp1)', 'present(tmp3, tmp4)'), False),
-                ('acc', 'end data'))
+                ('acc', 'end data'),
+                ('acc', ('parallel loop gang vector', 'collapse(3)', 'private(tmp1, tmp2)',
+                         'copyin(tmp4)', 'present(tmp3)'), False),
+                ('acc', 'end parallel loop'),
+                ('acc', ('parallel loop', 'collapse(2)', 'private(tmp1)', 'present(tmp3)'), False),
+                ('acc', 'end parallel loop'),
+                ('acc', 'host_data use_device(tmp1)'),
+                ('acc', 'end host_data'),
+                ('acc', 'serial present(tmp1)'),
+                ('acc', 'end serial'))
     if directive == 'omp-gpu':
         thread_limit = ' thread_limit(128)' if emit_thread_limit else ''
         args = (('omp', 'declare target(tmp1, tmp2)'),
@@ -140,7 +161,17 @@ end subroutine some_func
                 ('omp', 'target data map(to: tmp3, tmp4)'),
                 ('omp', 'end target data'),
                 ('omp', ('target data', 'map(to: tmp1, tmp3, tmp4)'), False),
-                ('omp', 'end target data'))
+                ('omp', 'end target data'),
+                ('omp', ('target teams distribute parallel do', 'collapse(3)', 'private(tmp1, tmp2)',
+                         'map(to: tmp4, tmp3)'), False),
+                ('omp', 'end target teams distribute parallel do'),
+                ('omp', ('target teams distribute parallel do', 'collapse(2)', 'private(tmp1)',
+                         'map(to: tmp3)'), False),
+                ('omp', 'end target teams distribute parallel do'),
+                ('omp', 'target data use_device_addr(tmp1)'),
+                ('omp', 'end target data'),
+                ('omp', 'target map(to: tmp1)'),
+                ('omp', 'end target'))
     if directive is False:
         args = (('loki', 'create device(tmp1, tmp2)'),
                 ('loki', ('update', 'device(tmp1)', 'host(tmp2)'), False),
@@ -166,13 +197,31 @@ end subroutine some_func
                 ('loki', 'structured-data present(tmp3, tmp4)'),
                 ('loki', 'end structured-data'),
                 ('loki', ('structured-data', 'in(tmp1)', 'present(tmp3, tmp4)'), False),
-                ('loki', 'end structured-data'))
+                ('loki', 'end structured-data'),
+                ('loki', ('loop gang vector', 'collapse(3)', 'private(tmp1, tmp2)',
+                          'present(tmp3)', 'in(tmp4)'), False),
+                ('loki', 'end loop gang vector'),
+                ('loki', ('loop parallel', 'collapse(2)', 'private(tmp1)', 'present(tmp3)'), False),
+                ('loki', 'end loop parallel'),
+                ('loki', 'host-data use-device(tmp1)'),
+                ('loki', 'end host-data'),
+                ('loki', 'serial present(tmp1)'),
+                ('loki', 'end serial'))
 
     if not keep_loki_pragmas:
         args = tuple(arg for arg in args if arg[0] != 'loki')
 
     for pragma, _args in zip(pragmas, args):
         check_pragma(pragma, *_args)
+
+    # CHECK MEMBER ROUTINE
+    member_pragmas = FindNodes(Pragma).visit(routine.members[0].ir)
+    if directive == 'openacc':
+        check_pragma(member_pragmas[0], 'acc', 'routine seq')
+    if directive == 'omp-gpu':
+        check_pragma(member_pragmas[0], 'omp', 'declare target')
+    if directive is False and keep_loki_pragmas:
+        check_pragma(member_pragmas[0], 'loki', 'routine seq')
 
 
 @pytest.mark.parametrize('directive', [False, 'openacc', 'omp-gpu', 'openmp'])
